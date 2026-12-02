@@ -26,6 +26,41 @@ insert into public.medicine_type (id)
 values ('00000000-0000-0000-0000-000000000001'::uuid)
 on conflict (id) do nothing;
 
+-- One relay-control row per medicine keeps stop commands independent.
+create table if not exists public.medicine_relay_control (
+  medicine_key text primary key check (medicine_key in ('mefenamic-acid', 'paracetamol-biogesic', 'neozep', 'kremel-s', 'loperamide')),
+  "isRelayStop" boolean not null default false,
+  updated_at timestamptz not null default timezone('utc', now())
+);
+
+alter table public.medicine_relay_control
+  add column if not exists "isRelayStop" boolean not null default false;
+
+insert into public.medicine_relay_control (medicine_key)
+values
+  ('mefenamic-acid'),
+  ('paracetamol-biogesic'),
+  ('neozep'),
+  ('kremel-s'),
+  ('loperamide')
+on conflict (medicine_key) do nothing;
+
+create or replace function public.set_medicine_relay_control_updated_at()
+returns trigger
+language plpgsql
+security invoker
+as $$
+begin
+  new.updated_at = timezone('utc', now());
+  return new;
+end;
+$$;
+
+drop trigger if exists medicine_relay_control_updated_at on public.medicine_relay_control;
+create trigger medicine_relay_control_updated_at
+before update on public.medicine_relay_control
+for each row execute function public.set_medicine_relay_control_updated_at();
+
 create or replace function public.set_medicine_type_updated_at()
 returns trigger
 language plpgsql
@@ -110,7 +145,56 @@ begin
   where id = '00000000-0000-0000-0000-000000000001'::uuid
   returning * into current_state;
 
+  update public.medicine_relay_control
+  set "isRelayStop" = false
+  where medicine_key = p_medicine_key;
+
   return current_state;
+end;
+$$;
+
+create or replace function public.stop_medicine_relay(p_medicine_key text)
+returns public.medicine_relay_control
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  stopped_control public.medicine_relay_control%rowtype;
+  current_state public.medicine_type%rowtype;
+begin
+  if auth.uid() is null or not public.is_admin() then
+    raise exception 'Only authorized administrators can stop a medicine relay';
+  end if;
+
+  if p_medicine_key not in ('mefenamic-acid', 'paracetamol-biogesic', 'neozep', 'kremel-s', 'loperamide') then
+    raise exception 'Unknown medicine relay key';
+  end if;
+
+  select * into current_state
+  from public.medicine_type
+  where id = '00000000-0000-0000-0000-000000000001'::uuid
+  for update;
+
+  update public.medicine_relay_control
+  set "isRelayStop" = true
+  where medicine_key = p_medicine_key
+  returning * into stopped_control;
+
+  -- Stop the active machine state as well, without touching any other relay row.
+  if current_state.active_medicine_key = p_medicine_key then
+    update public.medicine_type
+    set mefenamic_acid = false,
+        paracetamol_biogesic = false,
+        neozep = false,
+        kremel_s = false,
+        loperamide = false,
+        active_medicine_key = null,
+        active_until = null
+    where id = current_state.id;
+  end if;
+
+  return stopped_control;
 end;
 $$;
 
@@ -130,6 +214,7 @@ end;
 $$;
 
 alter table public.medicine_type enable row level security;
+alter table public.medicine_relay_control enable row level security;
 
 drop policy if exists "Admins view medicine activation status" on public.medicine_type;
 create policy "Admins view medicine activation status" on public.medicine_type
@@ -138,6 +223,28 @@ create policy "Admins view medicine activation status" on public.medicine_type
 revoke insert, update, delete on public.medicine_type from authenticated;
 grant execute on function public.activate_medicine_type(text) to authenticated;
 grant execute on function public.get_medicine_type_status() to authenticated;
+grant execute on function public.stop_medicine_relay(text) to authenticated;
+
+drop policy if exists "Admins view relay control state" on public.medicine_relay_control;
+create policy "Admins view relay control state" on public.medicine_relay_control
+  for select to authenticated using (public.is_admin());
+
+revoke insert, update, delete on public.medicine_relay_control from authenticated;
+
+-- Allow trusted hardware/dashboard subscribers to receive per-medicine changes.
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+     and not exists (
+       select 1 from pg_publication_tables
+       where pubname = 'supabase_realtime'
+         and schemaname = 'public'
+         and tablename = 'medicine_relay_control'
+     ) then
+    alter publication supabase_realtime add table public.medicine_relay_control;
+  end if;
+end;
+$$;
 
 -- Supabase pg_cron cleanup. Enable the Cron module in Supabase if it is not
 -- already enabled. The expiration timestamp remains canonical and every

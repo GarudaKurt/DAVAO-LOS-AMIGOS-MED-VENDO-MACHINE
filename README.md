@@ -66,3 +66,5 @@ Recommended SQL order:
 7. `supabase/drop_patient_status.sql` only if the legacy table is intentionally being removed
 
 The `medicine_type.sql` migration schedules a Supabase Cron cleanup every second. Enable the Supabase Cron/`pg_cron` module before running it if the extension is not already enabled. The activation expiration timestamp and status RPC also reset expired states when the machine or dashboard reads the status, so the browser timer is not the source of truth.
+
+The same migration creates `medicine_relay_control`, with one row per medicine and the exact quoted boolean column `"isRelayStop"`. Stop commands update only that medicine's row. The Stop button uses `stop_medicine_relay`; a new authorized `activate_medicine_type` call is the only workflow that resets that medicine's stop flag to `false`.

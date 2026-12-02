@@ -81,6 +81,7 @@ type InventoryRow = {
   stock_quantity: number;
   is_active: boolean;
 };
+type RelayControlRow = { medicine_key: string; isRelayStop: boolean };
 
 export default function ScreenDisplayClient() {
   const supabase = useRef(createClient()).current;
@@ -101,6 +102,8 @@ export default function ScreenDisplayClient() {
   >(null);
   const [activeMedicineKey, setActiveMedicineKey] = useState<string | null>(null);
   const [activeUntil, setActiveUntil] = useState<string | null>(null);
+  const [relayStops, setRelayStops] = useState<Record<string, boolean>>({});
+  const [stoppingMedicineKey, setStoppingMedicineKey] = useState<string | null>(null);
   const activationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -145,6 +148,31 @@ export default function ScreenDisplayClient() {
     }, delay);
     return () => { if (activationTimer.current) clearTimeout(activationTimer.current); };
   }, [activeUntil, supabase]);
+
+  useEffect(() => {
+    const loadRelayControls = async () => {
+      const { data } = await supabase
+        .from("medicine_relay_control")
+        .select("medicine_key, isRelayStop");
+      if (data) {
+        const nextState: Record<string, boolean> = {};
+        (data as RelayControlRow[]).forEach((row) => { nextState[row.medicine_key] = Boolean(row.isRelayStop); });
+        setRelayStops(nextState);
+      }
+    };
+    loadRelayControls();
+
+    const channel = supabase
+      .channel("medicine-relay-control")
+      .on("postgres_changes", { event: "*", schema: "public", table: "medicine_relay_control" }, (payload) => {
+        const row = payload.new as RelayControlRow;
+        if (!row?.medicine_key) return;
+        setRelayStops((current) => ({ ...current, [row.medicine_key]: Boolean(row.isRelayStop) }));
+      })
+      .subscribe();
+
+    return () => { void supabase.removeChannel(channel); };
+  }, [supabase]);
 
   const inventoryByKey = useMemo(
     () => new Map(inventory.map((item) => [item.medicine_key, item])),
@@ -225,6 +253,24 @@ export default function ScreenDisplayClient() {
     setConfirmMedicine(medicine);
   };
 
+  const handleStop = async (medicine: (typeof medicines)[number]) => {
+    if (stoppingMedicineKey || processing) return;
+    setStoppingMedicineKey(medicine.key);
+    setError("");
+    const { error: stopError } = await supabase.rpc("stop_medicine_relay", { p_medicine_key: medicine.key });
+    setStoppingMedicineKey(null);
+    if (stopError) {
+      setError(stopError.message);
+      return;
+    }
+    setRelayStops((current) => ({ ...current, [medicine.key]: true }));
+    if (activeMedicineKey === medicine.key) {
+      setActiveMedicineKey(null);
+      setActiveUntil(null);
+    }
+    setMessage(`${medicine.name} dispensing was stopped.`);
+  };
+
   const confirmDispense = async () => {
     if (!confirmMedicine) return;
     const medicine = confirmMedicine;
@@ -252,7 +298,7 @@ export default function ScreenDisplayClient() {
     }
     const { data: activationData, error: activationError } = await supabase.rpc("activate_medicine_type", { p_medicine_key: medicine.key });
     if (activationError) {
-      setError("Dispensing was recorded, but the medicine machine activation could not be started.");
+      setError("Dispensing was recorded, but relay activation could not start. Confirm that supabase/medicine_type.sql has been run.");
       setProcessing(false);
       return;
     }
@@ -272,8 +318,8 @@ export default function ScreenDisplayClient() {
   };
 
   return (
-    <div className="min-h-screen bg-[#fbf9fa] px-5 py-8 sm:px-8">
-      <main className="mx-auto max-w-6xl">
+    <div className="min-h-screen w-full overflow-x-hidden bg-[#fbf9fa] px-4 py-6 sm:px-6 sm:py-8 lg:px-8">
+      <main className="mx-auto w-full max-w-6xl min-w-0">
         <div className="mb-8 flex flex-col gap-4 border-b pb-6 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[var(--color-primary-strong)]">
@@ -310,9 +356,9 @@ export default function ScreenDisplayClient() {
           <form
             onSubmit={handleStudentSubmit}
             noValidate
-            className="grid gap-5 md:grid-cols-[1.4fr_0.7fr_0.9fr_auto] md:items-end"
+            className="grid min-w-0 grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_minmax(10rem,0.7fr)_minmax(10rem,0.9fr)_auto] lg:items-end"
           >
-            <div className="space-y-2">
+            <div className="min-w-0 space-y-2">
               <Label htmlFor="display-student-name">Student Name</Label>
               <div className="rounded-xl border bg-neutral-50/80 px-3">
                 <Input
@@ -329,7 +375,7 @@ export default function ScreenDisplayClient() {
                 </p>
               )}
             </div>
-            <div className="space-y-2">
+            <div className="min-w-0 space-y-2">
               <Label htmlFor="display-grade">Grade</Label>
               <div className="rounded-xl border bg-neutral-50/80 px-3">
                 <Select
@@ -345,7 +391,7 @@ export default function ScreenDisplayClient() {
                 <p className="text-sm text-red-600">{fieldErrors.grade}</p>
               )}
             </div>
-            <div className="space-y-2">
+            <div className="min-w-0 space-y-2">
               <Label htmlFor="display-section">Section</Label>
               <div className="rounded-xl border bg-neutral-50/80 px-3">
                 <Input
@@ -363,7 +409,7 @@ export default function ScreenDisplayClient() {
             <Button
               type="submit"
               disabled={processing}
-              className="h-11 whitespace-nowrap"
+              className="h-11 w-full whitespace-nowrap sm:col-span-2 lg:col-span-1"
             >
               {processing ? (
                 <>
@@ -412,51 +458,59 @@ export default function ScreenDisplayClient() {
               !item.is_active ||
               item.stock_quantity < 1;
             return (
-              <button
-                key={medicine.key}
-                type="button"
-                disabled={disabled}
-                aria-pressed={activeMedicineKey === medicine.key}
-                onClick={() => handleDispense(medicine)}
-                className={`flex min-h-32 items-center gap-4 rounded-2xl border bg-white p-4 text-left shadow-sm transition hover:-translate-y-0.5 hover:border-[var(--color-primary-soft)] hover:shadow-md active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:translate-y-0 ${activeMedicineKey === medicine.key ? "border-[var(--color-primary)] ring-2 ring-[var(--color-primary-soft)]" : ""}`}
-              >
-                <div className="flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[var(--color-primary-wash)]">
-                  <img
-                    src={medicine.image}
-                    alt=""
-                    className="h-full w-full object-contain"
-                    onError={(event) => {
-                      event.currentTarget.style.display = "none";
-                      event.currentTarget.nextElementSibling?.classList.remove(
-                        "hidden",
-                      );
-                    }}
-                  />
-                  <ImageOff
-                    className="hidden h-6 w-6 text-[var(--color-primary-soft)]"
-                    aria-hidden="true"
-                  />
-                </div>
-                <span className="min-w-0">
-                  <span className="block font-semibold text-[var(--color-ink)]">
-                    {medicine.name}
+              <div key={medicine.key} className={`overflow-hidden rounded-2xl border bg-white shadow-sm ${activeMedicineKey === medicine.key ? "border-[var(--color-primary)] ring-2 ring-[var(--color-primary-soft)]" : ""}`}>
+                <button
+                  type="button"
+                  disabled={disabled}
+                  aria-pressed={activeMedicineKey === medicine.key}
+                  onClick={() => handleDispense(medicine)}
+                  className="flex min-h-32 w-full items-center gap-4 p-4 text-left transition hover:bg-[var(--color-primary-wash)] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  <div className="flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[var(--color-primary-wash)]">
+                    <img
+                      src={medicine.image}
+                      alt=""
+                      className="h-full w-full object-contain"
+                      onError={(event) => {
+                        event.currentTarget.style.display = "none";
+                        event.currentTarget.nextElementSibling?.classList.remove("hidden");
+                      }}
+                    />
+                    <ImageOff className="hidden h-6 w-6 text-[var(--color-primary-soft)]" aria-hidden="true" />
+                  </div>
+                  <span className="min-w-0">
+                    <span className="block font-semibold text-[var(--color-ink)]">{medicine.name}</span>
+                    <span className="mt-1 block text-sm text-[var(--color-muted)]">{medicine.description}</span>
+                    <span className="mt-3 block text-xs font-semibold text-[var(--color-primary-strong)]">
+                      {relayStops[medicine.key]
+                        ? "Relay stopped"
+                        : activeMedicineKey === medicine.key
+                          ? "Active for machine · 6 seconds"
+                          : !studentUserId
+                            ? "Verify student first"
+                            : !item
+                              ? "Unavailable"
+                              : item.stock_quantity < 1
+                                ? "Out of stock"
+                                : `${item.stock_quantity} available`}
+                    </span>
                   </span>
-                  <span className="mt-1 block text-sm text-[var(--color-muted)]">
-                    {medicine.description}
-                  </span>
-                  <span className="mt-3 block text-xs font-semibold text-[var(--color-primary-strong)]">
-                    {activeMedicineKey === medicine.key
-                      ? "Active for machine · 6 seconds"
-                      : !studentUserId
-                      ? "Verify student first"
-                      : !item
-                        ? "Unavailable"
-                        : item.stock_quantity < 1
-                          ? "Out of stock"
-                          : `${item.stock_quantity} available`}
-                  </span>
-                </span>
-              </button>
+                </button>
+                {activeMedicineKey === medicine.key && !relayStops[medicine.key] && (
+                  <div className="border-t bg-neutral-50/70 p-3">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      disabled={processing || stoppingMedicineKey === medicine.key}
+                      onClick={() => handleStop(medicine)}
+                      className="h-10 w-full gap-2 border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
+                    >
+                      {stoppingMedicineKey === medicine.key ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}
+                      Stop dispensing
+                    </Button>
+                  </div>
+                )}
+              </div>
             );
           })}
         </div>
