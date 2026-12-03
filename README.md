@@ -68,7 +68,7 @@ Recommended SQL order:
 9. `supabase/allow_authenticated_dispensing.sql` if signed-in student users should dispense from the verified Screen Display flow
 10. `supabase/allow_authenticated_medicine_control.sql` to allow signed-in users to activate and stop the verified medicine command
 
-The `medicine_type.sql` migration schedules a Supabase Cron cleanup every second. Enable the Supabase Cron/`pg_cron` module before running it if the extension is not already enabled. The activation expiration timestamp and status RPC also reset expired states when the machine or dashboard reads the status, so the browser timer is not the source of truth.
+Medicine activation remains active until an explicit Stop Dispensing command. The `active_until` column is retained for schema compatibility but is cleared on activation and is not used as an automatic timeout.
 
 The consolidation migration maps `type` values `0` through `5` to idle/stop and the five medicine mechanisms, removes the legacy boolean columns, and safely drops `medicine_relay_control` after replacing its RPC and realtime dependencies. `medicine_type.type` is the only command state used by Screen Display and the hardware integration. Hardware must default to all relays and motors off during startup, invalid commands, and communication timeouts; a database command is not physical confirmation that dispensing started or stopped.
 

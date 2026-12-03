@@ -1,6 +1,29 @@
 -- Allow signed-in users to operate the verified dispensing screen.
 -- Run after migrate_medicine_type_to_type.sql.
 
+create or replace function public.reset_expired_medicine_type()
+returns public.medicine_type
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  current_state public.medicine_type%rowtype;
+begin
+  select * into current_state
+  from public.medicine_type
+  where id = '00000000-0000-0000-0000-000000000001'::uuid
+  for update;
+
+  -- Activation remains active until an explicit Stop Dispensing command.
+  return current_state;
+end;
+$$;
+
+-- The legacy function returned medicine_relay_control. PostgreSQL requires
+-- dropping it before changing its return type to medicine_type.
+drop function if exists public.stop_medicine_relay(text);
+
 create or replace function public.activate_medicine_type(p_medicine_key text)
 returns public.medicine_type
 language plpgsql
@@ -10,7 +33,6 @@ as $$
 declare
   current_state public.medicine_type%rowtype;
   requested_type integer;
-  expires_at timestamptz := timezone('utc', now()) + interval '6 seconds';
 begin
   if auth.uid() is null then
     raise exception 'You must be signed in to activate a medicine';
@@ -36,7 +58,7 @@ begin
   end if;
 
   update public.medicine_type
-  set type = requested_type, active_until = expires_at
+  set type = requested_type, active_until = null
   where id = current_state.id
   returning * into current_state;
 
@@ -107,3 +129,15 @@ $$;
 grant execute on function public.activate_medicine_type(text) to authenticated;
 grant execute on function public.stop_medicine_relay(text) to authenticated;
 grant execute on function public.get_medicine_type_status() to authenticated;
+
+-- Remove the old automatic-expiration job if it was created by an earlier
+-- version of the schema.
+do $$
+begin
+  if exists (select 1 from pg_extension where extname = 'pg_cron') then
+    perform cron.unschedule('medicine-type-expiration-cleanup');
+  end if;
+exception when others then
+  null;
+end;
+$$;

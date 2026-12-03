@@ -91,19 +91,6 @@ begin
   where id = '00000000-0000-0000-0000-000000000001'::uuid
   for update;
 
-  if current_state.active_until is not null and current_state.active_until <= timezone('utc', now()) then
-    update public.medicine_type
-    set mefenamic_acid = false,
-        paracetamol_biogesic = false,
-        neozep = false,
-        kremel_s = false,
-        loperamide = false,
-        active_medicine_key = null,
-        active_until = null
-    where id = current_state.id
-    returning * into current_state;
-  end if;
-
   return current_state;
 end;
 $$;
@@ -118,7 +105,6 @@ set search_path = public
 as $$
 declare
   current_state public.medicine_type%rowtype;
-  expires_at timestamptz := timezone('utc', now()) + interval '6 seconds';
 begin
   if auth.uid() is null or not public.is_admin() then
     raise exception 'Only authorized administrators can activate a medicine';
@@ -141,7 +127,7 @@ begin
       kremel_s = p_medicine_key = 'kremel-s',
       loperamide = p_medicine_key = 'loperamide',
       active_medicine_key = p_medicine_key,
-      active_until = expires_at
+      active_until = null
   where id = '00000000-0000-0000-0000-000000000001'::uuid
   returning * into current_state;
 
@@ -152,6 +138,8 @@ begin
   return current_state;
 end;
 $$;
+
+drop function if exists public.stop_medicine_relay(text);
 
 create or replace function public.stop_medicine_relay(p_medicine_key text)
 returns public.medicine_relay_control
@@ -246,19 +234,3 @@ begin
 end;
 $$;
 
--- Supabase pg_cron cleanup. Enable the Cron module in Supabase if it is not
--- already enabled. The expiration timestamp remains canonical and every
--- status read also resets an expired activation.
-do $$
-begin
-  if exists (select 1 from pg_extension where extname = 'pg_cron') then
-    perform cron.schedule(
-      'medicine-type-expiration-cleanup',
-      '1 second',
-      $cron$select public.reset_expired_medicine_type();$cron$
-    );
-  end if;
-exception when duplicate_object then
-  null;
-end;
-$$;

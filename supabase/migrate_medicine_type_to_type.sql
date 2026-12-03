@@ -70,14 +70,6 @@ begin
   where id = '00000000-0000-0000-0000-000000000001'::uuid
   for update;
 
-  if current_state.active_until is not null
-     and current_state.active_until <= timezone('utc', now()) then
-    update public.medicine_type
-    set type = 0, active_until = null
-    where id = current_state.id
-    returning * into current_state;
-  end if;
-
   return current_state;
 end;
 $$;
@@ -97,7 +89,6 @@ as $$
 declare
   current_state public.medicine_type%rowtype;
   requested_type integer;
-  expires_at timestamptz := timezone('utc', now()) + interval '6 seconds';
 begin
   if auth.uid() is null or not public.is_admin() then
     raise exception 'Only authorized administrators can activate a medicine';
@@ -123,7 +114,7 @@ begin
   end if;
 
   update public.medicine_type
-  set type = requested_type, active_until = expires_at
+  set type = requested_type, active_until = null
   where id = current_state.id
   returning * into current_state;
 
@@ -245,16 +236,3 @@ begin
 end;
 $$;
 
-do $$
-begin
-  if exists (select 1 from pg_extension where extname = 'pg_cron') then
-    perform cron.schedule(
-      'medicine-type-expiration-cleanup',
-      '1 second',
-      $cron$select public.reset_expired_medicine_type();$cron$
-    );
-  end if;
-exception when duplicate_object then
-  null;
-end;
-$$;

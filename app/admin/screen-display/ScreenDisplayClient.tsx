@@ -108,9 +108,7 @@ export default function ScreenDisplayClient() {
     (typeof medicines)[number] | null
   >(null);
   const [medicineType, setMedicineType] = useState(0);
-  const [activeUntil, setActiveUntil] = useState<string | null>(null);
   const [stoppingMedicineKey, setStoppingMedicineKey] = useState<string | null>(null);
-  const activationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const activeMedicineKey = useMemo(
     () => medicines.find((medicine) => medicineTypeByKey[medicine.key as keyof typeof medicineTypeByKey] === medicineType)?.key ?? null,
@@ -142,31 +140,16 @@ export default function ScreenDisplayClient() {
       if (activationError) return;
       const status = Array.isArray(data) ? data[0] : data;
       setMedicineType(Number(status?.type ?? 0));
-      setActiveUntil(status?.active_until ?? null);
     };
     loadActivationStatus();
   }, [supabase]);
 
   useEffect(() => {
-    if (activationTimer.current) clearTimeout(activationTimer.current);
-    if (!activeUntil) return;
-    const delay = Math.max(new Date(activeUntil).getTime() - Date.now() + 250, 250);
-    activationTimer.current = setTimeout(async () => {
-      const { data } = await supabase.rpc("get_medicine_type_status");
-      const status = Array.isArray(data) ? data[0] : data;
-      setMedicineType(Number(status?.type ?? 0));
-      setActiveUntil(status?.active_until ?? null);
-    }, delay);
-    return () => { if (activationTimer.current) clearTimeout(activationTimer.current); };
-  }, [activeUntil, supabase]);
-
-  useEffect(() => {
     const channel = supabase
       .channel("medicine-type-control")
       .on("postgres_changes", { event: "UPDATE", schema: "public", table: "medicine_type" }, (payload) => {
-        const row = payload.new as { type?: number; active_until?: string | null };
+        const row = payload.new as { type?: number };
         setMedicineType(Number(row?.type ?? 0));
-        setActiveUntil(row?.active_until ?? null);
       })
       .subscribe();
 
@@ -263,7 +246,6 @@ export default function ScreenDisplayClient() {
       return;
     }
     setMedicineType(0);
-    setActiveUntil(null);
     setMessage(`${medicine.name} dispensing was stopped.`);
   };
 
@@ -300,7 +282,6 @@ export default function ScreenDisplayClient() {
     }
     const activation = Array.isArray(activationData) ? activationData[0] : activationData;
     setMedicineType(Number(activation?.type ?? medicineTypeByKey[medicine.key as keyof typeof medicineTypeByKey]));
-    setActiveUntil(activation?.active_until ?? new Date(Date.now() + 6000).toISOString());
     setInventory((current) =>
       current.map((item) =>
         item.id === stock.id
