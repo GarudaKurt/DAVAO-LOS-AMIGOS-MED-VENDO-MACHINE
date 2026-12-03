@@ -81,7 +81,14 @@ type InventoryRow = {
   stock_quantity: number;
   is_active: boolean;
 };
-type RelayControlRow = { medicine_key: string; isRelayStop: boolean };
+
+const medicineTypeByKey = {
+  "mefenamic-acid": 1,
+  "paracetamol-biogesic": 2,
+  neozep: 3,
+  "kremel-s": 4,
+  loperamide: 5,
+} as const;
 
 export default function ScreenDisplayClient() {
   const supabase = useRef(createClient()).current;
@@ -100,11 +107,15 @@ export default function ScreenDisplayClient() {
   const [confirmMedicine, setConfirmMedicine] = useState<
     (typeof medicines)[number] | null
   >(null);
-  const [activeMedicineKey, setActiveMedicineKey] = useState<string | null>(null);
+  const [medicineType, setMedicineType] = useState(0);
   const [activeUntil, setActiveUntil] = useState<string | null>(null);
-  const [relayStops, setRelayStops] = useState<Record<string, boolean>>({});
   const [stoppingMedicineKey, setStoppingMedicineKey] = useState<string | null>(null);
   const activationTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const activeMedicineKey = useMemo(
+    () => medicines.find((medicine) => medicineTypeByKey[medicine.key as keyof typeof medicineTypeByKey] === medicineType)?.key ?? null,
+    [medicineType],
+  );
 
   useEffect(() => {
     const loadInventory = async () => {
@@ -130,7 +141,7 @@ export default function ScreenDisplayClient() {
       const { data, error: activationError } = await supabase.rpc("get_medicine_type_status");
       if (activationError) return;
       const status = Array.isArray(data) ? data[0] : data;
-      setActiveMedicineKey(status?.active_medicine_key ?? null);
+      setMedicineType(Number(status?.type ?? 0));
       setActiveUntil(status?.active_until ?? null);
     };
     loadActivationStatus();
@@ -143,31 +154,19 @@ export default function ScreenDisplayClient() {
     activationTimer.current = setTimeout(async () => {
       const { data } = await supabase.rpc("get_medicine_type_status");
       const status = Array.isArray(data) ? data[0] : data;
-      setActiveMedicineKey(status?.active_medicine_key ?? null);
+      setMedicineType(Number(status?.type ?? 0));
       setActiveUntil(status?.active_until ?? null);
     }, delay);
     return () => { if (activationTimer.current) clearTimeout(activationTimer.current); };
   }, [activeUntil, supabase]);
 
   useEffect(() => {
-    const loadRelayControls = async () => {
-      const { data } = await supabase
-        .from("medicine_relay_control")
-        .select("medicine_key, isRelayStop");
-      if (data) {
-        const nextState: Record<string, boolean> = {};
-        (data as RelayControlRow[]).forEach((row) => { nextState[row.medicine_key] = Boolean(row.isRelayStop); });
-        setRelayStops(nextState);
-      }
-    };
-    loadRelayControls();
-
     const channel = supabase
-      .channel("medicine-relay-control")
-      .on("postgres_changes", { event: "*", schema: "public", table: "medicine_relay_control" }, (payload) => {
-        const row = payload.new as RelayControlRow;
-        if (!row?.medicine_key) return;
-        setRelayStops((current) => ({ ...current, [row.medicine_key]: Boolean(row.isRelayStop) }));
+      .channel("medicine-type-control")
+      .on("postgres_changes", { event: "UPDATE", schema: "public", table: "medicine_type" }, (payload) => {
+        const row = payload.new as { type?: number; active_until?: string | null };
+        setMedicineType(Number(row?.type ?? 0));
+        setActiveUntil(row?.active_until ?? null);
       })
       .subscribe();
 
@@ -254,7 +253,7 @@ export default function ScreenDisplayClient() {
   };
 
   const handleStop = async (medicine: (typeof medicines)[number]) => {
-    if (stoppingMedicineKey || processing) return;
+    if (stoppingMedicineKey || processing || activeMedicineKey !== medicine.key) return;
     setStoppingMedicineKey(medicine.key);
     setError("");
     const { error: stopError } = await supabase.rpc("stop_medicine_relay", { p_medicine_key: medicine.key });
@@ -263,11 +262,8 @@ export default function ScreenDisplayClient() {
       setError(stopError.message);
       return;
     }
-    setRelayStops((current) => ({ ...current, [medicine.key]: true }));
-    if (activeMedicineKey === medicine.key) {
-      setActiveMedicineKey(null);
-      setActiveUntil(null);
-    }
+    setMedicineType(0);
+    setActiveUntil(null);
     setMessage(`${medicine.name} dispensing was stopped.`);
   };
 
@@ -298,12 +294,12 @@ export default function ScreenDisplayClient() {
     }
     const { data: activationData, error: activationError } = await supabase.rpc("activate_medicine_type", { p_medicine_key: medicine.key });
     if (activationError) {
-      setError("Dispensing was recorded, but relay activation could not start. Confirm that supabase/medicine_type.sql has been run.");
+      setError("Dispensing was recorded, but relay activation could not start. Confirm that the medicine_type type-control migration has been run.");
       setProcessing(false);
       return;
     }
     const activation = Array.isArray(activationData) ? activationData[0] : activationData;
-    setActiveMedicineKey(activation?.active_medicine_key ?? medicine.key);
+    setMedicineType(Number(activation?.type ?? medicineTypeByKey[medicine.key as keyof typeof medicineTypeByKey]));
     setActiveUntil(activation?.active_until ?? new Date(Date.now() + 6000).toISOString());
     setInventory((current) =>
       current.map((item) =>
@@ -457,16 +453,26 @@ export default function ScreenDisplayClient() {
               !item ||
               !item.is_active ||
               item.stock_quantity < 1;
+            const relayStatus = activeMedicineKey === medicine.key
+              ? "Dispensing"
+              : "Ready";
+            const stockLabel = !studentUserId
+              ? "Verify student first"
+              : !item
+                ? "Unavailable"
+                : item.stock_quantity < 1
+                  ? "Out of stock"
+                  : `${item.stock_quantity} Available Stocks`;
             return (
-              <div key={medicine.key} className={`overflow-hidden rounded-2xl border bg-white shadow-sm ${activeMedicineKey === medicine.key ? "border-[var(--color-primary)] ring-2 ring-[var(--color-primary-soft)]" : ""}`}>
+              <div key={medicine.key} className={`flex min-h-[18rem] flex-col overflow-hidden rounded-2xl border bg-white shadow-sm transition-shadow ${activeMedicineKey === medicine.key ? "border-[var(--color-primary)] ring-2 ring-[var(--color-primary-soft)]" : ""}`}>
                 <button
                   type="button"
                   disabled={disabled}
                   aria-pressed={activeMedicineKey === medicine.key}
                   onClick={() => handleDispense(medicine)}
-                  className="flex min-h-32 w-full items-center gap-4 p-4 text-left transition hover:bg-[var(--color-primary-wash)] disabled:cursor-not-allowed disabled:opacity-45"
+                  className="flex min-h-32 w-full flex-1 items-center gap-4 p-5 text-left transition hover:bg-[var(--color-primary-wash)] disabled:cursor-not-allowed disabled:opacity-45 sm:p-6"
                 >
-                  <div className="flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[var(--color-primary-wash)]">
+                  <div className="flex h-24 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl bg-[var(--color-primary-wash)] sm:h-28 sm:w-28">
                     <img
                       src={medicine.image}
                       alt=""
@@ -478,35 +484,32 @@ export default function ScreenDisplayClient() {
                     />
                     <ImageOff className="hidden h-6 w-6 text-[var(--color-primary-soft)]" aria-hidden="true" />
                   </div>
-                  <span className="min-w-0">
-                    <span className="block font-semibold text-[var(--color-ink)]">{medicine.name}</span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block break-words text-base font-semibold text-[var(--color-ink)] sm:text-lg">{medicine.name}</span>
                     <span className="mt-1 block text-sm text-[var(--color-muted)]">{medicine.description}</span>
-                    <span className="mt-3 block text-xs font-semibold text-[var(--color-primary-strong)]">
-                      {relayStops[medicine.key]
-                        ? "Relay stopped"
-                        : activeMedicineKey === medicine.key
-                          ? "Active for machine · 6 seconds"
-                          : !studentUserId
-                            ? "Verify student first"
-                            : !item
-                              ? "Unavailable"
-                              : item.stock_quantity < 1
-                                ? "Out of stock"
-                                : `${item.stock_quantity} available`}
-                    </span>
                   </span>
                 </button>
-                {activeMedicineKey === medicine.key && !relayStops[medicine.key] && (
-                  <div className="border-t bg-neutral-50/70 p-3">
+                <div className="space-y-2 border-t px-5 py-4 sm:px-6">
+                  <div className="flex min-h-7 items-center justify-between gap-4 text-sm">
+                    <span className="text-[var(--color-muted)]">Available Stocks</span>
+                    <span className="text-right font-semibold text-[var(--color-primary-strong)]">{stockLabel}</span>
+                  </div>
+                  <div className="flex min-h-7 items-center justify-between gap-4 text-sm">
+                    <span className="text-[var(--color-muted)]">Dispense Status</span>
+                    <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${relayStatus === "Dispensing" ? "bg-green-50 text-green-700" : "bg-neutral-100 text-neutral-600"}`}>{relayStatus}</span>
+                  </div>
+                </div>
+                {activeMedicineKey === medicine.key && (
+                  <div className="border-t bg-neutral-50/70 p-4 sm:p-5">
                     <Button
                       type="button"
                       variant="outline"
                       disabled={processing || stoppingMedicineKey === medicine.key}
                       onClick={() => handleStop(medicine)}
-                      className="h-10 w-full gap-2 border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
+                      className="h-11 w-full gap-2 border-red-200 bg-red-50 text-red-700 hover:bg-red-100"
                     >
                       {stoppingMedicineKey === medicine.key ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}
-                      Stop dispensing
+                      Stop Dispensing
                     </Button>
                   </div>
                 )}

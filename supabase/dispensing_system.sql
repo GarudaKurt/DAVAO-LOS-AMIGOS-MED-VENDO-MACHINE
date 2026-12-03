@@ -151,8 +151,11 @@ declare
   medicine_record public.medicine_inventory%rowtype;
   transaction_record public.dispensing_transactions%rowtype;
 begin
-  if auth.uid() is null or not public.is_admin() then
-    raise exception 'Only authorized administrators can dispense medicine';
+  -- Any authenticated user may dispense after the Screen Display verifies a
+  -- valid student record. Keep the database checks below as the source of
+  -- truth for the student, daily limit, stock, and transaction authorization.
+  if auth.uid() is null then
+    raise exception 'You must be signed in to dispense medicine';
   end if;
 
   -- Lock the settings row so concurrent requests cannot bypass the limit.

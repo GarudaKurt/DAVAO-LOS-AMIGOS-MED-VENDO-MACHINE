@@ -60,11 +60,16 @@ Recommended SQL order:
 1. `supabase/student_information.sql`
 2. `supabase/rename_medicine_catalog.sql` if the previous Betadine/Lanke Lande catalog was already created
 3. `supabase/dispensing_system.sql`
-4. `supabase/medicine_type.sql` for the six-second machine activation state
+4. `supabase/medicine_type.sql` for the initial machine activation state
 5. `supabase/update_medicine_image_paths.sql` if the previous image paths were already created
 6. `supabase/promote_admin.sql` for the selected administrator only
 7. `supabase/drop_patient_status.sql` only if the legacy table is intentionally being removed
+8. `supabase/migrate_medicine_type_to_type.sql` to consolidate relay commands into `medicine_type.type`
+9. `supabase/allow_authenticated_dispensing.sql` if signed-in student users should dispense from the verified Screen Display flow
+10. `supabase/allow_authenticated_medicine_control.sql` to allow signed-in users to activate and stop the verified medicine command
 
 The `medicine_type.sql` migration schedules a Supabase Cron cleanup every second. Enable the Supabase Cron/`pg_cron` module before running it if the extension is not already enabled. The activation expiration timestamp and status RPC also reset expired states when the machine or dashboard reads the status, so the browser timer is not the source of truth.
 
-The same migration creates `medicine_relay_control`, with one row per medicine and the exact quoted boolean column `"isRelayStop"`. Stop commands update only that medicine's row. The Stop button uses `stop_medicine_relay`; a new authorized `activate_medicine_type` call is the only workflow that resets that medicine's stop flag to `false`.
+The consolidation migration maps `type` values `0` through `5` to idle/stop and the five medicine mechanisms, removes the legacy boolean columns, and safely drops `medicine_relay_control` after replacing its RPC and realtime dependencies. `medicine_type.type` is the only command state used by Screen Display and the hardware integration. Hardware must default to all relays and motors off during startup, invalid commands, and communication timeouts; a database command is not physical confirmation that dispensing started or stopped.
+
+The authenticated dispensing migrations remove the admin-only restriction from the verified dispensing flow. They still require a signed-in user, a valid student record, available stock, and an available daily allowance. Admin-only inventory changes and administrative controls remain protected.
